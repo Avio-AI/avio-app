@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta name="avio-build" content="b41644f 2026-11-25">
+<meta name="avio-build" content="8a78a01 2026-11-29">
 <meta charset="UTF-8">
 <!-- Page security policy: only the app's own scripts, fonts and styles run here (nothing loaded from other sites, no plugins,
      no <base> or form hijack). Connections stay open to any https address: each operator's data source and mail watcher
@@ -6514,6 +6514,9 @@ function openTechOps(){
   const wipeKey=()=>{try{const K=store.get('avio_keys',null);if(K&&K.anthropicKey){K.anthropicKey='';store.set('avio_keys',K,cfg.remember)}}catch(e){}};
   const keyToApp=()=>{const k=cfg.anthropicKey||'';if(k!==sentKey){sentKey=k;h.postMessage({claudeKey:k})}else if(window.__avioKeyStored)wipeKey()};
   window.avioNative.keyStored=()=>{window.__avioKeyStored=true;wipeKey()};
+  // the app's Keychain has no Claude key (app reinstalled, item lost): if the organization provides one with sign-in,
+  // fetch it again (the page only re-sends it when it changes, so a lost copy used to stay lost)
+  window.avioNative.noKey=()=>{const b=BRK.s;if(!b||!b.session||!b.claudeSeen||cfg.anthropicKey)return;delete b.claudeSeen;BRK.s=b;brkRefresh().catch(()=>{})};
   const saveCfg0=saveCfg;saveCfg=function(){const r=saveCfg0.apply(this,arguments);keyToApp();return r};
   window.avioNative.setKey=k=>{sentKey=k||'';cfg.anthropicKey=k||'';try{renderAiBadge()}catch(e){};report()};
   if(cfg.anthropicKey)keyToApp();else h.postMessage({needKey:true});
