@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta name="avio-build" content="8a78a01 2026-11-29">
+<meta name="avio-build" content="df67c77 2026-12-03">
 <meta charset="UTF-8">
 <!-- Page security policy: only the app's own scripts, fonts and styles run here (nothing loaded from other sites, no plugins,
      no <base> or form hijack). Connections stay open to any https address: each operator's data source and mail watcher
@@ -1516,7 +1516,12 @@ function searchShard(sh,q,manuals){
   return out;
 }
 const isSupKey=k=>k==='sup'||/^sup-/.test(k);
-function supCodes(){return new Set(((PROFILE&&PROFILE.manuals)||[]).filter(x=>x.group).map(x=>x.code))}
+// manuals whose documents live in the sup shards (supplemental documents), worked out from the catalog
+let SUPC=null;
+function supCodes(){const c=DATA&&DATA.catalog;if(!c)return new Set();if(!SUPC||SUPC.cat!==c)SUPC={cat:c,set:new Set(c.filter(d=>d.s&&isSupKey(d.s)).map(d=>d.m))};return SUPC.set}
+// shards that are neither an ATA chapter nor supplemental (e.g. fc-afm for flight crew documents): searched only when one of
+// their manuals is asked for by name, never in a search across all manuals
+const isNamedKey=k=>!/^\d\d$/.test(k)&&!isSupKey(k)&&!['gen','mel','tpg'].includes(k)&&/^[a-z]+-/.test(k);
 function guessChapters(q,n=3){
   const terms=qtok(q);const sc=new Map();
   const add=(k,v)=>sc.set(k,(sc.get(k)||0)+v);
@@ -1565,6 +1570,10 @@ async function searchManuals(query,{chapters,manuals,max=8}={}){
     if(want){if(ms&&[...ms].every(c=>sup.has(c))&&!(chapters&&chapters.length))ch=supK.slice();
       else{for(const c of ch.slice())if(supK.includes('sup-'+c))ch.push('sup-'+c);if(supK.includes('sup'))ch.push('sup')}}
     else ch=ch.filter(k=>!isSupKey(k))}
+  if(ms){for(const d of DATA.catalog){if(!ms.has(d.m))continue;
+    const ks=d.s?[d.s]:((DATA.pagemap&&DATA.pagemap[d.id])||[]).map(r=>r[2]);
+    for(const k of ks)if(k&&isNamedKey(k)&&DATA.manifest.shards[k])ch.push(k)}}
+  else ch=ch.filter(k=>!isNamedKey(k));
   ch=[...new Set(ch)];
   const shards=(await Promise.all(ch.map(loadShard))).filter(Boolean);
   let res=[];for(const sh of shards)res.push(...searchShard(sh,query,ms));
@@ -1918,7 +1927,7 @@ function systemPrompt(){
   const has={faults:DATA.faults.length>0,fim:(m.fimChapters||[]).length>0,cmc:(DATA.cmc.messages||[]).length+(DATA.cmc.codes||[]).length>0,wiring:!!m.wiring,mel:!!m.mel,docs:DATA.catalog.length>0};
   const mline=x=>`- ${x.code}${x.name?' — '+x.name:''}${rev[x.code]?' ('+rev[x.code]+')':''}${x.about?': '+x.about:''}`;
   const grp=P.manuals.filter(x=>x.group);
-  const lib=(P.library||P.manuals.filter(x=>!x.group).map(mline).join('\n'))+(grp.length?`\n\n${[...new Set(grp.map(x=>x.group))].map(g=>`${g} (manufacturer bulletins, service changes and letters: search them with search_manuals like any manual, alone with manuals:[codes] or together with the manuals; cite them by document number and page, e.g. [${(grp[0].code)}-001 p1]. They can change or supersede what a manual says: name the document and its date when one bears on the fault):\n`+grp.filter(x=>x.group===g).map(mline).join('\n')).join('\n\n')}`:'');
+  const lib=(P.library||P.manuals.filter(x=>!x.group).map(mline).join('\n'))+(grp.length?`\n\n${[...new Set(grp.map(x=>x.group))].map(g=>`${g} ${/supplemental/i.test(g)?`(manufacturer bulletins, service changes and letters: search them with search_manuals like any manual, alone with manuals:[codes] or together with the manuals; cite them by document number and page, e.g. [${(grp.find(x=>x.group===g)||grp[0]).code}-001 p1]. They can change or supersede what a manual says: name the document and its date when one bears on the fault)`:`(searched only when you name them in search_manuals manuals:[codes], e.g. limitations, normal / abnormal procedures, how a system is operated from the flight deck, what the crew sees; cite them as shown in each line)`}:\n`+grp.filter(x=>x.group===g).map(mline).join('\n')).join('\n\n')}`:'');
   const steps=[];const WS=wsets();
   steps.push(`For every fault message given, call lookup_fault to get what the index holds (color, trigger logic, fault code, procedure).${has.fim?' When it returns a procedure id, call get_fim_procedure and work its probable causes in order; check that the tasks it references still match the current maintenance manual revision.':''}${has.cmc?' For every maintenance message or fault code given, call lookup_cmc and read the pages that name it.':''}${P.method?' '+P.method:''}`);
   if(ddOn()){const dm=m.diagnostics;steps.push(`For every fault message, maintenance message / fault code or observed fault, also call lookup_diagnostics (${ddLabel()}${dm.exported?', export dated '+fmtDay(dm.exported):''}). Its known solutions are field-proven fixes ranked by fleet_frequency (how often each one fixed that symptom): weigh them heavily in the differential (highest frequency first, unless this aircraft's evidence argues against it), use their key observations and the troubleshooting steps as discriminating checks, and call lookup_diagnostics with solution_id for the full repair text before recommending one. If it lists no solution, say so. Cite as [${ddCite()} <solution_id>].`)}
@@ -4891,7 +4900,7 @@ function fillChapterSelect(){
   const mrank=m=>{const i=(PROFILE.manuals||[]).findIndex(x=>x.code===m);return i<0?99:i};   // chapter names from the first-listed manual (AMM before training)
   for(const d of [...DATA.catalog].sort((a,b)=>mrank(a.m)-mrank(b.m)))if(d.ata&&/-00-00$/.test(d.ata)&&!isWiring(d)){const ch=d.ata.slice(0,2);if(names[ch])continue;const t=String(d.title||'').split('—')[0].trim();if(t)names[ch]=tc(t)}
   const lab=k=>(PROFILE.shardLabels&&PROFILE.shardLabels[k])||(k==='gen'?'General / Front Matter':k==='mel'?'MEL (Dispatch Relief)':/^\d+$/.test(k)?'ATA '+k+(names[k]?' — '+esc(names[k]):''):k.toUpperCase());
-  $('#sChap').innerHTML='<option value="">Auto (Best Match)</option>'+Object.keys(DATA.manifest.shards||{}).filter(k=>!isSupKey(k)).sort().map(k=>`<option value="${k}">${lab(k)}</option>`).join('');
+  $('#sChap').innerHTML='<option value="">Auto (Best Match)</option>'+Object.keys(DATA.manifest.shards||{}).filter(k=>!isSupKey(k)&&!isNamedKey(k)).sort().map(k=>`<option value="${k}">${lab(k)}</option>`).join('');
   const box=m=>{const x=PROFILE.manuals.find(y=>y.code===m)||{};return `<label${x.name?` title="${esc(x.name)}"`:''}><input type="checkbox" value="${esc(m)}" checked> ${esc(m)}</label>`};
   const main=PROFILE.manuals.filter(x=>!x.group).map(x=>x.code),groups=[...new Set(PROFILE.manuals.filter(x=>x.group).map(x=>x.group))];
   $('#sManuals').innerHTML=main.map(box).join('')+groups.map(g=>`<div class="mgrp"><span>${esc(g)}</span><a href="#" data-g="${esc(g)}">None</a></div>`+PROFILE.manuals.filter(x=>x.group===g).map(x=>box(x.code)).join('')).join('');
