@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta name="avio-build" content="df67c77 2026-12-03">
+<meta name="avio-build" content="e9a40f5 2026-12-05">
 <meta charset="UTF-8">
 <!-- Page security policy: only the app's own scripts, fonts and styles run here (nothing loaded from other sites, no plugins,
      no <base> or form hijack). Connections stay open to any https address: each operator's data source and mail watcher
@@ -2246,23 +2246,27 @@ async function openBrief(){
 }
 /* ── email the brief: a draft in the user's email app ── */
 const MAIL_KEY='avio_mail';
+// the operator's case mailbox (operator.json caseEmail): copied on every case email, so replies reach the mail watcher
+function caseMailbox(){const v=String((OPERATOR&&OPERATOR.caseEmail)||'').trim();return /^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/.test(v)?v:''}
+function ccWithCaseMailbox(to,cc){const cm=caseMailbox();if(!cm)return cc;const have=`${to},${cc}`.toLowerCase().split(/[,;\s]+/);return have.includes(cm.toLowerCase())?cc:[cc,cm].filter(Boolean).join(', ')}
 function briefSubject(c){const f=c.form||{},b=c.brief;return `${caseTagText(c)} ${[f.reg,APPNAME].filter(Boolean).join(' ')} ${c.status==='closed'?'CLOSED':'case brief'} (${c.status==='closed'?'Resolved':b.status}): ${b.headline}`.replace(/\s+/g,' ').slice(0,180)}
 function briefMailBody(c){let t=briefText(c);if(t.length>6000)t=t.slice(0,5900)+'\n…(continued in the brief PDF)';return t+'\n\n— Sent from Avio.AI'}
 function emailBrief(c,out){
-  const m=store.get(MAIL_KEY,{to:'',cc:''});
+  const m=store.get(MAIL_KEY,{to:'',cc:''}),cm=caseMailbox();
   const canFiles=!!(navigator.canShare&&navigator.canShare({files:[new File(['x'],'x.pdf',{type:'application/pdf'})]}));
   out(`<div class="card" style="margin:0;padding:12px">
     <div class="field"><label>To</label><input id="mlTo" type="email" multiple value="${esc(m.to)}" placeholder="techops@your-company.com, …" autocomplete="email" autocapitalize="off"></div>
     <div class="field"><label>Cc</label><input id="mlCc" type="email" multiple value="${esc(m.cc)}" placeholder="Optional" autocapitalize="off"></div>
+    ${cm?`<div class="hint" id="mlCase" style="margin:-4px 0 6px">Always copied: <code>${esc(cm)}</code>, the case mailbox. Replies come back into this case when everyone uses Reply All.</div>`:''}
     <div class="hint" style="margin:-4px 0 10px">Recipients are remembered on this device. Subject: ${esc(briefSubject(c))}</div>
     <button class="btn" id="mlOpen" style="width:100%">Open Draft in Email App</button>
     ${canFiles?`<button class="btn2" id="mlPdf" style="width:100%;margin-top:8px">Email With PDF Attached</button>
-    <div class="hint" style="margin-top:6px">Opens your phone's share sheet: pick Mail, Outlook or Gmail. The PDF and text are filled in; add the recipients there.</div>`:
+    <div class="hint" style="margin-top:6px">Opens your phone's share sheet: pick Mail, Outlook or Gmail. The PDF and text are filled in; add the recipients there${cm?`, with ${esc(cm)} in Cc`:''}.</div>`:
     `<div class="hint" style="margin-top:6px">The draft has the brief as text. To attach the PDF, tap Brief PDF, save it, and attach it to the draft.</div>`}
   </div>`);
   requestAnimationFrame(()=>{$('#brOut').scrollIntoView({behavior:'smooth',block:'start'});if(!m.to)$('#mlTo').focus({preventScroll:true})});
   const keep=()=>{const v={to:$('#mlTo').value.trim(),cc:$('#mlCc').value.trim()};store.set(MAIL_KEY,v);return v};
-  $('#mlOpen').onclick=()=>{const v=keep();const q=[v.cc&&'cc='+encodeURIComponent(v.cc),'subject='+encodeURIComponent(briefSubject(c)),'body='+encodeURIComponent(briefMailBody(c).replace(/\n/g,'\r\n'))].filter(Boolean).join('&');
+  $('#mlOpen').onclick=()=>{const v=keep(),cc=ccWithCaseMailbox(v.to,v.cc);const q=[cc&&'cc='+encodeURIComponent(cc),'subject='+encodeURIComponent(briefSubject(c)),'body='+encodeURIComponent(briefMailBody(c).replace(/\n/g,'\r\n'))].filter(Boolean).join('&');
     const a=document.createElement('a');a.href=`mailto:${v.to.split(/[,;\s]+/).filter(Boolean).map(encodeURIComponent).join(',')}?${q}`;a.click()};
   let mailFile=null;
   if($('#mlPdf'))$('#mlPdf').onclick=async()=>{keep();const bt=$('#mlPdf');
@@ -5305,7 +5309,7 @@ function docChips(m){const D=(m.content||[]).filter(b=>b&&b.avio_doc);if(!D.leng
   const draw=()=>{box.innerHTML=`<div class="ctl"><span class="hint" style="margin:0">Email tag</span><code>${esc(caseTagText(c))}</code><button class="btn2 small" type="button" id="ctCopy">Copy</button></div>
     <div class="ctl"><span class="hint" style="margin:0">Ticket numbers</span>${(c.tickets||[]).map((t,i)=>`<span class="tkt">${esc(t)}<button type="button" data-tk="${i}" aria-label="Remove">✕</button></span>`).join('')||'<span class="hint" style="margin:0">none yet</span>'}</div>
     <div class="ctl"><input id="ctNew" placeholder="Add a ticket number" autocapitalize="characters" style="flex:1"><button class="btn2 small" type="button" id="ctAdd">Add</button></div>
-    <div class="hint" style="margin:2px 0 0">Put the tag in the subject of emails about this case (the brief email has it). Replies with the tag or a ticket number come back into this case.</div>`;
+    <div class="hint" style="margin:2px 0 0">Put the tag in the subject of emails about this case (the brief email has it). Replies with the tag or a ticket number come back into this case.${caseMailbox()?` Copy <code>${esc(caseMailbox())}</code> on them too, so the replies reach the case mailbox.`:''}</div>`;
     box.querySelector('#ctCopy').onclick=async()=>{try{await navigator.clipboard.writeText(caseTagText(c));box.querySelector('#ctCopy').textContent='✔ Copied'}catch(e){}};
     box.querySelector('#ctAdd').onclick=()=>{const v=box.querySelector('#ctNew').value.trim().replace(/^#/,'');if(v.length<4)return;c.tickets=c.tickets||[];if(!c.tickets.includes(v))c.tickets.push(v);saveCase();if(typeof syMark==='function'){syMark(c.id,true);syFlush().catch(()=>{})}mwPushTickets();draw()};
     box.querySelectorAll('[data-tk]').forEach(b=>b.onclick=()=>{c.tickets.splice(+b.dataset.tk,1);saveCase();if(typeof syMark==='function'){syMark(c.id,true);syFlush().catch(()=>{})}mwPushTickets();draw()})};
@@ -5332,6 +5336,7 @@ function mailSettingsHtml(){const m=mwCfg();
   return `<hr style="border:none;border-top:1px solid var(--border);margin:14px 0">
   <h3 class="amh">Case Email</h3>
   <div class="hint" style="margin-bottom:8px">Replies from tech ops, crew or maintenance come into the case they belong to. A mail watcher you run once checks your mailbox for emails with a case tag or ticket number, or from the senders below, saves them to your cases repo and notifies this phone. Needs case history sync.</div>
+  ${caseMailbox()?`<div class="hint" style="margin-bottom:8px">Your operator's case mailbox is <code>${esc(caseMailbox())}</code>. The app copies it on every case email it writes; copy it on your own emails about a case too.</div>`:''}
   <div class="field"><label>Mail watcher address</label><input id="mwUrl" value="${esc(m.url)}" placeholder="https://avio-mail.your-account.workers.dev" autocapitalize="off" autocomplete="off"></div>
   <div class="field"><label>Mail watcher key</label><input id="mwKey" type="password" value="${esc(m.key)}" placeholder="The key set on the mail watcher" autocomplete="off"></div>
   <div class="field"><label>Watched senders (one per line: an address, or @domain for everyone there)</label><textarea id="mwSenders" rows="3" placeholder="techops@your-oem.com&#10;@your-company.com" autocapitalize="off"></textarea></div>
