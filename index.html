@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta name="avio-build" content="e9a40f5 2026-12-05">
+<meta name="avio-build" content="c152891 2026-12-08">
 <meta charset="UTF-8">
 <!-- Page security policy: only the app's own scripts, fonts and styles run here (nothing loaded from other sites, no plugins,
      no <base> or form hijack). Connections stay open to any https address: each operator's data source and mail watcher
@@ -950,7 +950,7 @@ const AC0=(()=>{try{const v=JSON.parse(localStorage.getItem('avio_ac')||'null');
 const slugId=s=>String(s||'').toLowerCase().replace(/[^a-z0-9]+/g,'');
 const pfxFor=(src,type)=>'avio_'+(slugId(type)||slugId(src)||'default');
 const PFX=pfxFor(AC0&&AC0.src,AC0&&AC0.type);
-let FLEET=null,FC=null,OPERATOR=null,PROFILE={};
+let FLEET=null,FC=null,OPERATOR=null,OPERATOR_OWN=null,OP_LOADED=false,PROFILE={};
 const DEFAULTS={anthropicKey:'',githubToken:'',dataRepo:'',dataBranch:'main',dataPath:'',dataMode:'none',dataUrl:'',model:'claude-opus-5-5',thinking:true,remember:true,theme:'auto'};
 /* Large records (cases, checklist runs, imported checklists, queued feedback) live in IndexedDB, mirrored in memory so
    reads stay synchronous; localStorage (about 5 MB on iPhone and iPad) keeps only small settings. Writes reach IndexedDB
@@ -1048,6 +1048,7 @@ async function brkApply(session,{first}={}){
   if(first||!activeSrc())cfg.active=(mine[0]||cfg.sources[0]||{}).id||'';
   applySource();saveCfg();
   if(t.cases&&s.cases){const c=syCfg();const fresh=c.repo!==t.cases;Object.assign(c,{on:true,repo:t.cases,token:s.cases.token});if(fresh||!c.tech)c.tech=t.user.name;sySave(c)}
+  await mgmtSync(t.mgmt||null,s).catch(e=>console.warn('Management forms:',e.message));
   return s}
 const BRK_OLD=new Map();
 async function brkRefresh(){
@@ -1060,7 +1061,7 @@ async function brkRefresh(){
 async function brkDropKey(s){if(!s||!s.claudeSeen||!cfg.anthropicKey&&!brkNative())return;
   if(!brkNative()&&await keyTag(cfg.anthropicKey)!==s.claudeSeen)return;   // the technician's own key: keep it
   cfg.anthropicKey='';saveCfg();try{renderAiBadge()}catch(e){}}   // in the app this empties the Keychain item
-function brkDrop(){const s=BRK.s;if(!s)return;BRK.s=null;
+function brkDrop(){const s=BRK.s;if(!s)return;BRK.s=null;if(store.get(MGMT_KEY,null)){store.del(MGMT_KEY);mgmtReapply()}
   for(const x of cfg.sources)if(x.managed==='brk')x.token='';saveCfg();
   const c=syCfg();if(s.cases_repo&&c.repo===s.cases_repo){c.token='';sySave(c)}}
 async function brkSignOut(){const s=BRK.s;if(s&&s.session)brkCall('/auth/logout',{},s.session).catch(()=>{});await brkDropKey(s);
@@ -1084,7 +1085,7 @@ async function brkSignOut(){const s=BRK.s;if(s&&s.session)brkCall('/auth/logout'
     return r}}
 document.addEventListener('visibilitychange',()=>{const s=BRK.s;if(document.visibilityState==='visible'&&s&&s.data&&s.data.exp-Date.now()<600000)brkRefresh()});
 function brkSettingsHtml(){const s=BRK.s;
-  return `<h3 class="amh">Sign In</h3>${s&&s.session?`<div class="kv" id="brkState">Signed in as <b>${esc(s.name||'')}</b> · ${esc((s.op&&s.op.name)||'')}. Access to your organization's manuals and cases renews by itself.</div>
+  return `<h3 class="amh">Sign In</h3>${s&&s.session?`<div class="kv" id="brkState">Signed in as <b>${esc(s.name||'')}</b> · ${esc((s.op&&s.op.name)||'')}. Access to your organization's manuals and cases renews by itself.${mgmtPkg()?` Forms, sign-off statements and operating rules from <b>${esc(mgmtPkg().name||'')}</b>, its management company, come with it.`:''}</div>
     <div class="grid2" style="margin:8px 0 4px"><button class="btn2 small" id="brkAdd"><span class="ms">add_to_home_screen</span>Add Another Device</button><button class="btn2 small" id="brkOut">Sign Out</button></div>
     <div id="brkLink"></div>`
   :`<div class="hint" style="margin-bottom:8px">If your organization uses Avio.AI sign-in, sign in with Face ID or Touch ID instead of entering GitHub tokens.</div>
@@ -1248,7 +1249,7 @@ function reloadFor(ac){const want=JSON.stringify(ac);let ok=store.set('avio_ac',
   try{if(document.getElementById('splash'))sessionStorage.removeItem('avio_splash')}catch(e){}   // still launching: the splash carries on after the reload
   location.reload();return true}
 async function loadFleet(){
-  FLEET=null;FC=null;DPATH='';OPERATOR=null;
+  FLEET=null;FC=null;DPATH='';OPERATOR=null;OPERATOR_OWN=null;OP_LOADED=false;
   const opP=optional(fetchSwr('operator.json',{root:true}));opP.catch(()=>{});
   const f=await optional(fetchSwr('fleet.json',{root:true}));
   FLEET=f?(Array.isArray(f)?f:f.types||null):null;
@@ -1258,7 +1259,7 @@ async function loadFleet(){
     DPATH=slashDir(FC.path||'');
   } else if(!AC0||AC0.src!==cfg.active||AC0.type){if(reloadFor({src:cfg.active,type:null}))return false}
   try{sessionStorage.removeItem('avio_rl')}catch(e){}
-  OPERATOR=await opP;
+  OPERATOR_OWN=await opP;OP_LOADED=true;OPERATOR=withMgmt(OPERATOR_OWN);
   applyOperator();
   return true;
 }
@@ -4251,7 +4252,7 @@ async function buildLogEntry(p,o){
 async function buildRepairTag(p,o){
   const RT=leTag();if(!RT)throw new Error('No repair tag form is set up in this data set (operator.json → logEntry.repairTag).');
   await amdlLib();const {PDFDocument}=window.PDFLib;let tpl;
-  try{tpl=await rawFetch(RT.pdf,{root:true})}catch(e){throw new Error(e.status===404?`The blank form (${RT.pdf}) is not in the data set.`:e.message)}
+  try{tpl=await formPdf(RT)}catch(e){throw new Error(e.status===404?`The blank form (${RT.pdf}) is not in the data set.`:e.message)}
   const doc=await PDFDocument.load(tpl);const form=doc.getForm();const f=CASE.form||{};const T=p.tag||{},ol=p.offLife||{};const F=RT.fields||{},CK=RT.checks||{},RD=RT.radios||{};const notes=[];
   const touched=[];const set=(k,v)=>{const n=F[k];v=String(v??'').trim();if(!n||!v)return;try{const tf=form.getTextField(n);tf.setText(v);touched.push(tf)}catch(e){}};
   const tickF=(n,on)=>{if(!n||!on)return;try{form.getCheckBox(n).check()}catch(e){try{const g=form.getRadioGroup(n);g.select(g.getOptions()[0])}catch(e2){}}};
@@ -4386,6 +4387,42 @@ const MEL_OPS={
 };
 const REPAIR_DAYS={B:3,C:10,D:120};
 // operator.json (optional, data set root): {name, opsRules:[{id,label,base,basis,preamble,form}], forms:{id:{title,fullTitle,pdf,boxes,cat}}}
+/* ═══ Management company: its forms, sign-off statements and operating rules ═══
+   An operator that a management company runs (set on the access service's admin page) gets the company's package with
+   sign-in: the fields of an operator.json, added to the operator's own (the operator's own entries win, matched by id).
+   The company's blank form PDFs come through the access service and are kept on the device for offline use. */
+const MGMT_KEY='avio_mgmt',MGMT_CACHE='avio-mgmt-forms';
+function mgmtPkg(){const m=store.get(MGMT_KEY,null),b=BRK.s;return m&&m.package&&b&&b.session&&b.op&&m.op===b.op.id?m:null}
+function withMgmt(own){const m=mgmtPkg();if(!m)return own;const p=m.package||{},o=own||{};
+  const byId=(a,b)=>{const A=Array.isArray(a)?a.filter(Boolean):[],ids=new Set(A.map(x=>x.id));return [...A,...(Array.isArray(b)?b:[]).filter(x=>x&&!ids.has(x.id))]};
+  const forms={};for(const [k,f] of Object.entries(p.forms||{}))if(f&&typeof f==='object'&&!Array.isArray(f))forms[k]={...f,mgmt:m.id};
+  const tel=x=>String((x&&x.phone)||'').replace(/\D/g,''),tO=Array.isArray(o.techOps)?o.techOps:[];
+  const leO=o.logEntry||{},leP=p.logEntry||{},le={...leP,...leO,statements:byId(leO.statements,leP.statements),defaultStatement:{...(leP.defaultStatement||{}),...(leO.defaultStatement||{})}};
+  if(!le.repairTag)delete le.repairTag;
+  return {...o,mgmt:{id:m.id,name:m.name},opsRules:byId(o.opsRules,p.opsRules),forms:{...forms,...(o.forms||{})},logEntry:le,
+    techOps:[...tO,...(Array.isArray(p.techOps)?p.techOps:[]).filter(x=>x&&!tO.some(y=>tel(y)&&tel(y)===tel(x)))]}}
+function mgmtReapply(){if(!OP_LOADED)return;OPERATOR=withMgmt(OPERATOR_OWN);applyOperator()}
+// with every token reply: keep the package current (null: no company; unavailable: keep the last copy)
+async function mgmtSync(m,s){
+  const had=store.get(MGMT_KEY,null);
+  if(!m){if(had){store.del(MGMT_KEY);mgmtReapply()}return}
+  if(m.unavailable||m.missing)return;
+  if(had&&had.id===m.id&&had.v===m.v&&had.op===(s.op&&s.op.id)&&had.package)return;
+  const r=await brkCall('/mgmt',{},s.session);
+  store.set(MGMT_KEY,{op:s.op&&s.op.id,id:r.id,name:r.name,v:r.v,package:r.package||{}});
+  mgmtReapply();
+  for(const f of Object.values((r.package&&r.package.forms)||{}))if(f&&f.pdf)formPdf({...f,mgmt:r.id}).catch(()=>{});   // ready for offline use
+}
+// a blank form's PDF: from the data set, or a management company's form through the access service
+async function formPdf(f){
+  if(!f.mgmt)return rawFetch(f.pdf,{root:true});
+  const m=store.get(MGMT_KEY,null)||{},key=`${BRK_URL}/mgmt/file/${encodeURIComponent(m.v||'')}/${encodeURIComponent(f.pdf)}`,s=BRK.s;
+  let c=null;try{c=await caches.open(MGMT_CACHE)}catch(e){}
+  if(s&&s.session){let r=null;try{r=await fetch(BRK_URL+'/mgmt/file',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+s.session},body:JSON.stringify({file:f.pdf}),cache:'no-store'})}catch(e){}
+    if(r&&r.ok){const b=await r.arrayBuffer();if(c)try{await c.put(key,new Response(b.slice(0),{headers:{'content-type':'application/pdf'}}))}catch(e){}return b}
+    if(r&&r.status===404){const j=await r.json().catch(()=>({}));throw new Error(j.error||'That form is not available from your management company.')}}
+  const hit=c?await c.match(key).catch(()=>null):null;if(hit)return hit.arrayBuffer();
+  throw new Error(`${f.title||'This form'} comes from ${m.name||'your management company'}. Sign in with a signal once to download it.`)}
 function applyOperator(){
   for(const k of Object.keys(MEL_OPS))if(MEL_OPS[k].custom)delete MEL_OPS[k];
   for(const r of (OPERATOR&&OPERATOR.opsRules)||[]){if(!r||!r.id)continue;const b=MEL_OPS[r.base]||MEL_OPS['135'];
@@ -4761,7 +4798,7 @@ async function buildAmdl(v){
   const {lato}=await amdlLib();
   const {PDFDocument,StandardFonts,rgb}=window.PDFLib;
   const F=amdlForm();if(!F||!F.pdf||!F.boxes)throw new Error('No discrepancy log form is configured for this operating rule.');
-  const tpl=await rawFetch(F.pdf,{root:true});
+  const tpl=await formPdf(F);
   const doc=await PDFDocument.load(tpl);
   let font;
   if(lato&&window.fontkit){doc.registerFontkit(window.fontkit);try{font=await doc.embedFont(lato,{subset:true})}catch(e){font=null}}
