@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta name="avio-build" content="c152891 2026-12-08">
+<meta name="avio-build" content="7e1f6ae 2026-12-13">
 <meta charset="UTF-8">
 <!-- Page security policy: only the app's own scripts, fonts and styles run here (nothing loaded from other sites, no plugins,
      no <base> or form hijack). Connections stay open to any https address: each operator's data source and mail watcher
@@ -1040,7 +1040,9 @@ async function brkApply(session,{first}={}){
   const was=BRK.s;
   if(t.claude&&t.claude.key){s.claudeSeen=await keyTag(t.claude.key);
     if(!was||was.claudeSeen!==s.claudeSeen||(!cfg.anthropicKey&&!brkNative()))cfg.anthropicKey=t.claude.key}
-  BRK.s=s;
+  // the operator's case mailbox (admin page / Deploy mail watcher): its address and its mail watcher come with sign-in
+  if(t.mail&&t.mail.email)s.mail={email:t.mail.email};
+  BRK.s=s;mailSync(t.mail||null);
   if(was){for(const k of ['data','cases'])if(was[k]&&was[k].token&&(!s[k]||was[k].token!==s[k].token))BRK_OLD.set(was[k].token,k)}
   const keep=cfg.sources.filter(x=>x.managed!=='brk');
   const mine=t.sources.map(x=>({id:'brk_'+x.repo.replace(/[^\w]/g,'_')+(x.path?'_'+x.path.replace(/[^\w]/g,'_'):''),mode:'github',repo:x.repo,branch:x.branch||'main',path:x.path||'',url:'',token:s.data.token,managed:'brk',name:x.name}));
@@ -1062,6 +1064,7 @@ async function brkDropKey(s){if(!s||!s.claudeSeen||!cfg.anthropicKey&&!brkNative
   if(!brkNative()&&await keyTag(cfg.anthropicKey)!==s.claudeSeen)return;   // the technician's own key: keep it
   cfg.anthropicKey='';saveCfg();try{renderAiBadge()}catch(e){}}   // in the app this empties the Keychain item
 function brkDrop(){const s=BRK.s;if(!s)return;BRK.s=null;if(store.get(MGMT_KEY,null)){store.del(MGMT_KEY);mgmtReapply()}
+  mailSync(null);   // the organization's mail watcher key leaves with the sign-in; one set up by hand on this device stays
   for(const x of cfg.sources)if(x.managed==='brk')x.token='';saveCfg();
   const c=syCfg();if(s.cases_repo&&c.repo===s.cases_repo){c.token='';sySave(c)}}
 async function brkSignOut(){const s=BRK.s;if(s&&s.session)brkCall('/auth/logout',{},s.session).catch(()=>{});await brkDropKey(s);
@@ -2248,7 +2251,8 @@ async function openBrief(){
 /* ── email the brief: a draft in the user's email app ── */
 const MAIL_KEY='avio_mail';
 // the operator's case mailbox (operator.json caseEmail): copied on every case email, so replies reach the mail watcher
-function caseMailbox(){const v=String((OPERATOR&&OPERATOR.caseEmail)||'').trim();return /^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/.test(v)?v:''}
+// the case mailbox set for the operator on the access service wins over operator.json caseEmail
+function caseMailbox(){const b=BRK.s;const v=String((b&&b.mail&&b.mail.email)||(OPERATOR&&OPERATOR.caseEmail)||'').trim();return /^[^\s@,;<>"]+@[^\s@,;<>"]+\.[^\s@,;<>"]+$/.test(v)?v:''}
 function ccWithCaseMailbox(to,cc){const cm=caseMailbox();if(!cm)return cc;const have=`${to},${cc}`.toLowerCase().split(/[,;\s]+/);return have.includes(cm.toLowerCase())?cc:[cc,cm].filter(Boolean).join(', ')}
 function briefSubject(c){const f=c.form||{},b=c.brief;return `${caseTagText(c)} ${[f.reg,APPNAME].filter(Boolean).join(' ')} ${c.status==='closed'?'CLOSED':'case brief'} (${c.status==='closed'?'Resolved':b.status}): ${b.headline}`.replace(/\s+/g,' ').slice(0,180)}
 function briefMailBody(c){let t=briefText(c);if(t.length>6000)t=t.slice(0,5900)+'\n…(continued in the brief PDF)';return t+'\n\n— Sent from Avio.AI'}
@@ -5199,6 +5203,11 @@ const MW_KEY='avio_mailwatch',IB_KEY='avio_inbox',IB_PEND='avio_pendingimport';
 function mwCfg(){const c={url:'',key:'',...store.get(MW_KEY,{})};const k=keys.get('mw');if(k!=null)c.key=k;return c}
 function mwSave(c){keys.set('mw',c.key||'');store.set(MW_KEY,{...c,key:''})}
 function mwOn(){const c=mwCfg();return !!(c.url&&c.key)}
+// the organization's mail watcher (address and key) comes with sign-in, marked managed: Settings shows it read-only and
+// sign-out removes it. It replaces a watcher typed on this device; with none from the organization, a typed one stays.
+function mailSync(m){const c=mwCfg();
+  if(m&&m.url&&m.key){if(c.url!==m.url||c.key!==m.key||c.managed!=='brk')mwSave({url:m.url,key:m.key,managed:'brk'})}
+  else if(c.managed==='brk')mwSave({url:'',key:''})}
 async function mwApi(path,body){const c=mwCfg();
   const r=await fetch(c.url.replace(/\/+$/,'')+path,{method:body?'POST':'GET',headers:{authorization:'Bearer '+c.key,...(body?{'content-type':'application/json'}:{})},body:body?JSON.stringify(body):undefined,cache:'no-store'});
   const j=await r.json().catch(()=>({}));if(!r.ok)throw new Error(r.status===401?'The mail watcher did not accept the key.':(j.error||'Mail watcher error '+r.status));return j}
@@ -5369,13 +5378,14 @@ async function mwEnablePush(){
   const key=Uint8Array.from(atob(st.vapid.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((st.vapid.length+3)%4)),ch=>ch.charCodeAt(0));
   if(!sub)sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
   await mwApi('/subscribe',{subscription:sub.toJSON()})}
-function mailSettingsHtml(){const m=mwCfg();
+function mailSettingsHtml(){const m=mwCfg(),org=m.managed==='brk';
   return `<hr style="border:none;border-top:1px solid var(--border);margin:14px 0">
   <h3 class="amh">Case Email</h3>
   <div class="hint" style="margin-bottom:8px">Replies from tech ops, crew or maintenance come into the case they belong to. A mail watcher you run once checks your mailbox for emails with a case tag or ticket number, or from the senders below, saves them to your cases repo and notifies this phone. Needs case history sync.</div>
   ${caseMailbox()?`<div class="hint" style="margin-bottom:8px">Your operator's case mailbox is <code>${esc(caseMailbox())}</code>. The app copies it on every case email it writes; copy it on your own emails about a case too.</div>`:''}
-  <div class="field"><label>Mail watcher address</label><input id="mwUrl" value="${esc(m.url)}" placeholder="https://avio-mail.your-account.workers.dev" autocapitalize="off" autocomplete="off"></div>
-  <div class="field"><label>Mail watcher key</label><input id="mwKey" type="password" value="${esc(m.key)}" placeholder="The key set on the mail watcher" autocomplete="off"></div>
+  ${org?`<div class="hint" style="margin-bottom:8px">This mail watcher comes with your Avio.AI sign-in, set up by your organization. Tap <b>Turn On Notifications</b> on each phone that should get case emails.</div>`:''}
+  <div class="field"><label>Mail watcher address</label><input id="mwUrl" value="${esc(m.url)}" placeholder="https://avio-mail.your-account.workers.dev" autocapitalize="off" autocomplete="off"${org?' disabled':''}></div>
+  <div class="field"><label>Mail watcher key</label><input id="mwKey" type="password" value="${esc(m.key)}" placeholder="The key set on the mail watcher" autocomplete="off"${org?' disabled':''}></div>
   <div class="field"><label>Watched senders (one per line: an address, or @domain for everyone there)</label><textarea id="mwSenders" rows="3" placeholder="techops@your-oem.com&#10;@your-company.com" autocapitalize="off"></textarea></div>
   <div class="field"><label>Mailboxes</label><div class="mwboxes" id="mwBoxes"><div class="hint" style="margin:0">None connected yet.</div></div></div>
   <div class="grid2"><button class="btn2 small" type="button" id="mwGmail">Add Google Mailbox</button><button class="btn2 small" type="button" id="mwMs">Add Microsoft Mailbox</button></div>
@@ -5385,7 +5395,7 @@ function mailSettingsHtml(){const m=mwCfg();
   <div class="hint" id="mwStat" style="margin-top:8px"></div>`}
 function mailSettingsBind(){
   const st=(t,err)=>{const e=$('#mwStat');if(e)e.innerHTML=err?`<span style="color:var(--red)">${esc(t)}</span>`:t};
-  const save=()=>{const c={url:$('#mwUrl').value.trim(),key:$('#mwKey').value.trim()};mwSave(c)};
+  const save=()=>{if(mwCfg().managed==='brk')return;const c={url:$('#mwUrl').value.trim(),key:$('#mwKey').value.trim()};mwSave(c)};   // the organization's watcher is not edited here
   const drawBoxes=L=>{const el=$('#mwBoxes');if(!el)return;
     if(!L.length){el.innerHTML='<div class="hint" style="margin:0">None connected yet.</div>';return}
     el.innerHTML=L.map(b=>`<div class="mwbox"><span class="ms">${b.kind==='microsoft'?'forward_to_inbox':'mail'}</span><div class="mwb"><code>${esc(b.email||'(unknown)')}</code>
