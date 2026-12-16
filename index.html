@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta name="avio-build" content="7e1f6ae 2026-12-13">
+<meta name="avio-build" content="1be97db 2026-12-16">
 <meta charset="UTF-8">
 <!-- Page security policy: only the app's own scripts, fonts and styles run here (nothing loaded from other sites, no plugins,
      no <base> or form hijack). Connections stay open to any https address: each operator's data source and mail watcher
@@ -948,7 +948,12 @@ const MODELS=[['claude-opus-5-5','Claude Opus 5.5 — Most Rigorous'],['claude-s
 // avio_ac = {src: connection id, type: aircraft type id or null}; cases and per-aircraft state are kept per type (PFX)
 const AC0=(()=>{try{const v=JSON.parse(localStorage.getItem('avio_ac')||'null');return v&&typeof v==='object'?v:(v?{src:null,type:v}:null)}catch(e){return null}})();
 const slugId=s=>String(s||'').toLowerCase().replace(/[^a-z0-9]+/g,'');
-const pfxFor=(src,type)=>'avio_'+(slugId(type)||slugId(src)||'default');
+// avio_ac.op: an Administrator working for another operator (aircraft picker → Other operators). That operator's cases,
+// sync state and per-aircraft settings are kept apart (avio_<operator>_<type>); their own operator's storage keeps its
+// names, so nothing moves. Case sync checks it (syOn), so one operator's cases never go to another operator's repo.
+const OP_TAG=String((AC0&&AC0.op)||'').replace(/[^\w-]/g,'');
+const pfxFor=(src,type,op=OP_TAG)=>'avio_'+(op?slugId(op)+'_':'')+(slugId(type)||slugId(src)||'default');
+const acFor=(src,type)=>({src,type,...(OP_TAG?{op:OP_TAG}:{})});
 const PFX=pfxFor(AC0&&AC0.src,AC0&&AC0.type);
 let FLEET=null,FC=null,OPERATOR=null,OPERATOR_OWN=null,OP_LOADED=false,PROFILE={};
 const DEFAULTS={anthropicKey:'',githubToken:'',dataRepo:'',dataBranch:'main',dataPath:'',dataMode:'none',dataUrl:'',model:'claude-opus-5-5',thinking:true,remember:true,theme:'auto'};
@@ -1014,7 +1019,11 @@ const BRK={get s(){return keys.get('brk')},set s(v){keys.set('brk',v)},busy:null
 const brkNative=()=>document.documentElement.classList.contains('native-ios');
 // a short fingerprint of a key, to notice when the organization changes it without keeping a second copy
 async function keyTag(k){const d=new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(k)));return Array.from(d.slice(0,8),b=>b.toString(16).padStart(2,'0')).join('')}
+// an Administrator working for another operator: it goes with every call that acts for an operator (the access service
+// checks the Administrator flag; anyone else gets 409)
+const BRK_OP_PATHS=new Set(['/token','/fleet','/mgmt','/mgmt/file']);
 async function brkCall(path,body,session){
+  {const s=BRK.s;if(session&&BRK_OP_PATHS.has(path)&&s&&s.session===session&&s.cur&&(!body||body.op===undefined))body={...(body||{}),op:s.cur}}
   let r;try{r=await fetch(BRK_URL+path,{method:'POST',headers:{'content-type':'application/json',...(session?{authorization:'Bearer '+session}:{})},body:JSON.stringify(body||{}),cache:'no-store'})}
   catch(e){throw Object.assign(new Error('The Avio.AI sign-in service could not be reached. Check the connection and try again.'),{net:true})}
   const j=await r.json().catch(()=>({}));if(!r.ok)throw Object.assign(new Error(j.error||('Sign-in service error '+r.status)),{status:r.status});return j}
@@ -1033,7 +1042,8 @@ async function brkLogin(){
 // fetch tokens for a session and wire the operator's repos into this device
 async function brkApply(session,{first}={}){
   const t=await brkCall('/token',{},session);const exp=x=>x?Date.parse(x.expires_at)||Date.now()+3e6:0;
-  const s={session,name:t.user.name,admin:!!t.user.admin,op:t.operator,data:{token:t.data.token,exp:exp(t.data)},cases:t.casesToken?{token:t.casesToken.token,exp:exp(t.casesToken)}:null,cases_repo:t.cases};
+  const home=t.home||(t.operator&&t.operator.id)||'';
+  const s={session,name:t.user.name,admin:!!t.user.admin,op:t.operator,home,cur:t.operator&&t.operator.id&&t.operator.id!==home?t.operator.id:null,ops:Array.isArray(t.ops)?t.ops:null,data:{token:t.data.token,exp:exp(t.data)},cases:t.casesToken?{token:t.casesToken.token,exp:exp(t.casesToken)}:null,cases_repo:t.cases};
   // the organization's Claude API key comes with sign-in (set on the access service's admin page): used when it is new
   // or changed; in the iPhone app it then goes to the Keychain like a typed key. No key from the organization: the
   // device keeps its own.
@@ -1049,14 +1059,14 @@ async function brkApply(session,{first}={}){
   cfg.sources=[...mine,...keep];
   if(first||!activeSrc())cfg.active=(mine[0]||cfg.sources[0]||{}).id||'';
   applySource();saveCfg();
-  if(t.cases&&s.cases){const c=syCfg();const fresh=c.repo!==t.cases;Object.assign(c,{on:true,repo:t.cases,token:s.cases.token});if(fresh||!c.tech)c.tech=t.user.name;sySave(c)}
+  if(t.cases&&s.cases){const c=syCfg();const fresh=c.repo!==t.cases;Object.assign(c,{on:true,repo:t.cases,token:s.cases.token,opTag:s.cur||''});if(fresh||!c.tech)c.tech=t.user.name;sySave(c)}
   await mgmtSync(t.mgmt||null,s).catch(e=>console.warn('Management forms:',e.message));
   return s}
 const BRK_OLD=new Map();
 async function brkRefresh(){
   if(BRK.busy)return BRK.busy;const s=BRK.s;if(!s||!s.session)return false;
   BRK.busy=(async()=>{try{await brkApply(s.session);return true}
-    catch(e){if(e.status===403)brkDropKey(s);if(e.status===401||e.status===403){brkDrop();notice((e.message||'Sign in again.')+' Tap to open Settings.',()=>openSettings())}return false}
+    catch(e){if(e.status===409&&s.cur){opBackHome(e.message);return false}if(e.status===403)brkDropKey(s);if(e.status===401||e.status===403){brkDrop();notice((e.message||'Sign in again.')+' Tap to open Settings.',()=>openSettings())}return false}
     finally{setTimeout(()=>{BRK.busy=null},0)}})();
   return BRK.busy}
 // the organization's Claude key leaves with the sign-in (sign-out, or switched off); a key typed on the device stays
@@ -1067,6 +1077,38 @@ function brkDrop(){const s=BRK.s;if(!s)return;BRK.s=null;if(store.get(MGMT_KEY,n
   mailSync(null);   // the organization's mail watcher key leaves with the sign-in; one set up by hand on this device stays
   for(const x of cfg.sources)if(x.managed==='brk')x.token='';saveCfg();
   const c=syCfg();if(s.cases_repo&&c.repo===s.cases_repo){c.token='';sySave(c)}}
+/* ═════════ An Administrator works for any operator (aircraft picker → Other operators) ═════════
+   The access service gives an Administrator access to the operator they pick. Switching gets that operator's access
+   (its data repos, cases repo, Claude key, forms, case mailbox), then reloads into that operator's own storage on this
+   device (OP_TAG), so cases saved there go to that operator's cases repo and each operator's cases stay apart. */
+function fleetMulti(){return fleetEntries().length>1||!!(BRK.s&&BRK.s.admin&&(BRK.s.ops||[]).length>1)}
+async function opSwitch(id,{type,name}={}){const s=BRK.s;if(!s||!s.session)return;
+  const home=s.home||(s.op&&s.op.id)||'',cur=id&&id!==home?id:null,label=name||id||'your operator';
+  showModal('Operator',`<div class="kv">Opening ${esc(label)}…</div>`);
+  try{BRK.s={...s,cur};await brkApply(s.session,{first:true});
+    FLEET_INFO_P=null;await refreshFleetInfo().catch(()=>{});
+    // the model picked (for example JET1) is a fleet.json type id, or a single-aircraft data set's name or repo name
+    const want=String(type||'').toLowerCase(),E=fleetEntries().filter(e=>e.src.managed==='brk');
+    const hit=e=>[e.t.id,e.t.name].some(v=>String(v||'').toLowerCase()===want)||String(e.src.repo||'').toLowerCase().split(/[^a-z0-9]+/).includes(want);
+    const e=(want&&E.find(hit))||E[0];
+    if(!e)throw new Error(`${label} has no aircraft data set on the access service yet.`);
+    cfg.active=e.src.id;applySource();saveCfg();
+    store.set('avio_ac',{src:e.src.id,type:e.t.id,...(cur?{op:cur}:{})});
+    try{sessionStorage.removeItem('avio_rl');sessionStorage.removeItem('avio_opfix')}catch(x){}
+    location.reload()}
+  catch(err){BRK.s={...s};brkApply(s.session).catch(()=>{});   // stay with the operator in use
+    showModal('Operator',`<div class="kv" style="color:var(--red)">Could not open ${esc(label)}: ${esc(err.message||err)}</div>`)}}
+// no longer an Administrator, or that operator was removed: back to the technician's own operator
+function opBackHome(msg){const s=BRK.s;if(!s||!s.session)return;BRK.s={...s,cur:null};
+  notice((msg||'That operator is no longer available.')+' Opening your own operator again.');
+  brkApply(s.session,{first:true}).then(()=>{store.del('avio_ac');location.reload()}).catch(()=>{})}
+// a switch interrupted before its reload leaves the sign-in on one operator and this page's storage on another: put the
+// sign-in back on the storage's operator and open again (once; case sync stays off meanwhile, see syOn)
+setTimeout(()=>{const s=BRK.s;if(s&&s.session&&s.admin&&!('ops' in s))brkRefresh().catch(()=>{});if(!s||!s.session||(s.cur||'')===OP_TAG)return;
+  try{if(sessionStorage.getItem('avio_opfix')===OP_TAG)return;sessionStorage.setItem('avio_opfix',OP_TAG)}catch(e){return}
+  BRK.s={...s,cur:OP_TAG||null};
+  brkApply(s.session).then(()=>{const x=AC0&&cfg.sources.find(y=>y.id===AC0.src);if(x){cfg.active=x.id;applySource();saveCfg()}location.reload()})
+    .catch(e=>{if(e.status===409)opBackHome(e.message)})},0);
 async function brkSignOut(){const s=BRK.s;if(s&&s.session)brkCall('/auth/logout',{},s.session).catch(()=>{});await brkDropKey(s);
   brkDrop();cfg.sources=cfg.sources.filter(x=>x.managed!=='brk');if(!activeSrc())cfg.active=(cfg.sources[0]||{}).id||'';applySource();saveCfg();
   const c=syCfg();if(s&&s.cases_repo&&c.repo===s.cases_repo){Object.assign(c,{on:false,token:''});sySave(c)}}
@@ -1088,7 +1130,7 @@ async function brkSignOut(){const s=BRK.s;if(s&&s.session)brkCall('/auth/logout'
     return r}}
 document.addEventListener('visibilitychange',()=>{const s=BRK.s;if(document.visibilityState==='visible'&&s&&s.data&&s.data.exp-Date.now()<600000)brkRefresh()});
 function brkSettingsHtml(){const s=BRK.s;
-  return `<h3 class="amh">Sign In</h3>${s&&s.session?`<div class="kv" id="brkState">Signed in as <b>${esc(s.name||'')}</b> · ${esc((s.op&&s.op.name)||'')}. Access to your organization's manuals and cases renews by itself.${mgmtPkg()?` Forms, sign-off statements and operating rules from <b>${esc(mgmtPkg().name||'')}</b>, its management company, come with it.`:''}</div>
+  return `<h3 class="amh">Sign In</h3>${s&&s.session?`<div class="kv" id="brkState">Signed in as <b>${esc(s.name||'')}</b> · ${esc((s.op&&s.op.name)||'')}. Access to your organization's manuals and cases renews by itself.${s.cur?` You are working for this operator as Administrator; pick your own operator's aircraft in the aircraft picker to go back.`:''}${mgmtPkg()?` Forms, sign-off statements and operating rules from <b>${esc(mgmtPkg().name||'')}</b>, its management company, come with it.`:''}</div>
     <div class="grid2" style="margin:8px 0 4px"><button class="btn2 small" id="brkAdd"><span class="ms">add_to_home_screen</span>Add Another Device</button><button class="btn2 small" id="brkOut">Sign Out</button></div>
     <div id="brkLink"></div>`
   :`<div class="hint" style="margin-bottom:8px">If your organization uses Avio.AI sign-in, sign in with Face ID or Touch ID instead of entering GitHub tokens.</div>
@@ -1149,7 +1191,7 @@ function refreshFleetInfo(){
         if(!m&&!pr){if(st.gone)list=[{id:null,name:srcLabel(x),full:"Can't reach this repo (deleted, or the token has no access). Tap the bin to remove this connection.",mode:'full',gone:true}];else return}else{const P=pr||{};
         list=[{id:null,name:P.short||(m&&m.short)||P.aircraft||(m&&m.aircraft)||srcLabel(x),full:P.aircraft||(m&&m.aircraft)||'',mode:'full',...(typeof P.order==='number'?{order:P.order}:{})}]}}
       if(JSON.stringify(fc[x.id])!==JSON.stringify(list)){fc[x.id]=list;changed=true}}catch(e){}}));
-    if(changed){store.set('avio_fleetcache',fc);const c=$('#fleetCaret');if(c)c.classList.toggle('hidden',!(fleetEntries().length>1));if(/^aircraft$/i.test($('#modalTitle').textContent||'')&&!$('#modal').classList.contains('hidden'))openFleet()}
+    if(changed){store.set('avio_fleetcache',fc);const c=$('#fleetCaret');if(c)c.classList.toggle('hidden',!fleetMulti());if(/^aircraft$/i.test($('#modalTitle').textContent||'')&&!$('#modal').classList.contains('hidden'))openFleet()}
   })().finally(()=>{setTimeout(()=>{FLEET_INFO_P=null},60000)});
   return FLEET_INFO_P;
 }
@@ -1258,9 +1300,9 @@ async function loadFleet(){
   FLEET=f?(Array.isArray(f)?f:f.types||null):null;
   if(FLEET&&FLEET.length){
     FC=FLEET.find(t=>t.id===(AC0&&AC0.type))||FLEET[0];
-    if(!AC0||AC0.src!==cfg.active||AC0.type!==FC.id){if(reloadFor({src:cfg.active,type:FC.id}))return false} // per-aircraft storage follows the type
+    if(!AC0||AC0.src!==cfg.active||AC0.type!==FC.id){if(reloadFor(acFor(cfg.active,FC.id)))return false} // per-aircraft storage follows the type
     DPATH=slashDir(FC.path||'');
-  } else if(!AC0||AC0.src!==cfg.active||AC0.type){if(reloadFor({src:cfg.active,type:null}))return false}
+  } else if(!AC0||AC0.src!==cfg.active||AC0.type){if(reloadFor(acFor(cfg.active,null)))return false}
   try{sessionStorage.removeItem('avio_rl')}catch(e){}
   OPERATOR_OWN=await opP;OP_LOADED=true;OPERATOR=withMgmt(OPERATOR_OWN);
   applyOperator();
@@ -1330,7 +1372,7 @@ function applyProfileUi(){
   note('wNoData',!DATA.manifest.wiring,`<div class="hint" style="margin:0">There is no wiring pin data in the ${esc(APPNAME)} data set yet.${hasManuals?' Wiring diagram pages can be found with the Search tab.':''}</div>`);
   note('sNoData',!hasManuals,`<div class="hint" style="margin:0">There are no manual pages in the ${esc(APPNAME)} data set yet${DATA.manifest.mel?': only the MEL is loaded, and it can be searched here':''}.</div>`);
   note('dNoData',!hasManuals,`<div class="hint" style="margin:0">Only the MEL is loaded for the ${esc(APPNAME)}. Troubleshooting works from the MEL alone until the manuals are added to its data set.</div>`);
-  const caret=$('#fleetCaret');if(caret)caret.classList.toggle('hidden',!(fleetEntries().length>1));
+  const caret=$('#fleetCaret');if(caret)caret.classList.toggle('hidden',!fleetMulti());
   if(PROFILE.disclaimer){const d=$('#mainDisclaimer');if(d)d.textContent=PROFILE.disclaimer}
 }
 // which shard holds a page: the document's own shard, a page-range map (profile.pagemap: {doc id: [[first, last, shard]]}),
@@ -3085,7 +3127,8 @@ async function importToDevice(entries,status){
   try{for(const k of await caches.keys())if(k.endsWith('-data')&&k!==DEV_CACHE)await caches.delete(k)}catch(e){}
   return n;
 }
-function connectFresh(){store.del('avio_ac');location.reload()}
+// start again from the first aircraft; an Administrator working for another operator stays with it
+function connectFresh(){if(OP_TAG&&BRK.s&&BRK.s.cur===OP_TAG)store.set('avio_ac',{op:OP_TAG});else store.del('avio_ac');location.reload()}
 function openSettings(note,welcome){
   const modes=[['demo','Demo Aircraft (Fictional Data)'],['github','Private GitHub Repo (Your Organization)'],['url','Web Address (Your Server)'],['device','Files on This Device (Folder or .zip)']];
   const lbl=t=>`<label style="display:flex;gap:8px;align-items:center;text-transform:none;letter-spacing:0;font-family:var(--sans);font-size:14px;color:var(--text)">${t}</label>`;
@@ -3403,7 +3446,10 @@ const SY_DEF={on:false,repo:'',token:'',tech:'',dev:''};
 function syCfg(){const c={...SY_DEF,...store.get('mxm_sync',{})};const t=keys.get('sync');if(t!=null)c.token=t;if(!c.dev){c.dev=Math.random().toString(36).slice(2,8);sySave(c)}return c}
 function sySave(c){keys.set('sync',c.token||'');store.set('mxm_sync',{...c,token:''})}
 function syTok(){const c=syCfg();return c.token||cfg.githubToken}
-function syOn(){const c=syCfg();return !!(c.on&&c.repo&&syTok())}
+// case sync belongs to one operator: off while the device's storage and the sync settings name different operators
+// (an operator switch between its new access and its reload), so one operator's cases never reach another's repo
+function syOpOk(){return (syCfg().opTag||'')===OP_TAG}
+function syOn(){const c=syCfg();return !!(c.on&&c.repo&&syTok()&&syOpOk())}
 const SY_IDX=SY_PFX+'_syncidx',SY_DIRTY=SY_PFX+'_syncdirty';
 const SY={err:'',busy:null,pulled:0};
 function syIdx(){return store.get(SY_IDX,{})}
@@ -3413,10 +3459,11 @@ function syMark(id,on){const d=syDirty().filter(x=>x!==id);if(on)d.push(id);stor
 function syPath(id){return `cases/${syAC()}/${id}.json`}
 function b64utf8(s){const u=new TextEncoder().encode(s);let b='';for(let i=0;i<u.length;i+=0x8000)b+=String.fromCharCode.apply(null,u.subarray(i,i+0x8000));return btoa(b)}
 async function syApi(path,{method='GET',body=null,raw=false}={}){
+  if(!syOpOk())return new Response(JSON.stringify({message:'Case sync is paused while the operator changes.'}),{status:409,headers:{'content-type':'application/json'}});
   return fetch(`https://api.github.com/repos/${syCfg().repo}/contents/${path}`,{method,body,cache:'no-store',
     headers:{Authorization:`Bearer ${syTok()}`,Accept:raw?'application/vnd.github.raw':'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28',...(body?{'Content-Type':'application/json'}:{})}});
 }
-function syErr(r){return r.status===401?'Case sync: token invalid or expired':r.status===403?'Case sync: the token cannot write to the cases repo (needs Contents: Read and write)':r.status===404?'Case sync: cases repo not found, or the token has no access to it':`Case sync: GitHub ${r.status}`}
+function syErr(r){return r.status===409?'Case sync: paused while the operator changes':r.status===401?'Case sync: token invalid or expired':r.status===403?'Case sync: the token cannot write to the cases repo (needs Contents: Read and write)':r.status===404?'Case sync: cases repo not found, or the token has no access to it':`Case sync: GitHub ${r.status}`}
 function syMeta(c,sha){const f=c.form||{};let ata='';try{ata=caseAta(f)}catch(e){}
   return {sha,created:c.created,updated:c.updated,reg:String(f.reg||'').toUpperCase(),ata:ata||(c.deferral&&c.deferral.ata)||'',title:c.title||'',named:!!c.named,
     replies:(c.msgs||[]).filter(m=>m.role==='assistant').length,by:c.by||'',editedBy:c.editedBy||'',op:c.op||'',def:!!c.deferral,clr:!!c.clearing,st:c.status||'open',hl:(c.brief&&c.brief.headline)||'',...caseFacts(c)}}
@@ -4422,7 +4469,7 @@ async function formPdf(f){
   if(!f.mgmt)return rawFetch(f.pdf,{root:true});
   const m=store.get(MGMT_KEY,null)||{},key=`${BRK_URL}/mgmt/file/${encodeURIComponent(m.v||'')}/${encodeURIComponent(f.pdf)}`,s=BRK.s;
   let c=null;try{c=await caches.open(MGMT_CACHE)}catch(e){}
-  if(s&&s.session){let r=null;try{r=await fetch(BRK_URL+'/mgmt/file',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+s.session},body:JSON.stringify({file:f.pdf}),cache:'no-store'})}catch(e){}
+  if(s&&s.session){let r=null;try{r=await fetch(BRK_URL+'/mgmt/file',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+s.session},body:JSON.stringify({file:f.pdf,...(s.cur?{op:s.cur}:{})}),cache:'no-store'})}catch(e){}
     if(r&&r.ok){const b=await r.arrayBuffer();if(c)try{await c.put(key,new Response(b.slice(0),{headers:{'content-type':'application/pdf'}}))}catch(e){}return b}
     if(r&&r.status===404){const j=await r.json().catch(()=>({}));throw new Error(j.error||'That form is not available from your management company.')}}
   const hit=c?await c.match(key).catch(()=>null):null;if(hit)return hit.arrayBuffer();
@@ -5048,7 +5095,7 @@ function openFleet(undo,showHid){
   const removeTail=(e,reg)=>{const h=hidden(),P=pfxFor(e.src.id,e.t.id);(h[P]=h[P]||{})[reg]=Date.now();store.set(HID_KEY,h)};
   const undoRemove=(e,reg)=>{const h=hidden(),P=pfxFor(e.src.id,e.t.id);if(h[P]){delete h[P][reg];store.set(HID_KEY,h)}};
   const isCur=e=>e.src.id===cfg.active&&((FC&&FC.id)||null)===e.t.id;
-  const go=(e,reg,sn)=>{try{cfg.active=e.src.id;applySource();saveCfg();localStorage.setItem('avio_ac',JSON.stringify({src:e.src.id,type:e.t.id}));if(reg)localStorage.setItem(pfxFor(e.src.id,e.t.id)+'_pendingtail',JSON.stringify({reg,sn:sn||''}))}catch(err){}location.reload()};
+  const go=(e,reg,sn)=>{try{cfg.active=e.src.id;applySource();saveCfg();localStorage.setItem('avio_ac',JSON.stringify(acFor(e.src.id,e.t.id)));if(reg)localStorage.setItem(pfxFor(e.src.id,e.t.id)+'_pendingtail',JSON.stringify({reg,sn:sn||''}))}catch(err){}location.reload()};
   const hk=e=>e.src.id+'|'+(e.t.id||''),HT=store.get(HIDT_KEY,{}),isHid=e=>!isCur(e)&&!!HT[hk(e)];
   const setHid=(e,on)=>{const h=store.get(HIDT_KEY,{}),K=hk(e);if(on)h[K]=Date.now();else delete h[K];store.set(HIDT_KEY,h)};
   const rows=E.map((e,i)=>{if(isHid(e))return'';const tl=[...tailsFor(e)];
@@ -5056,10 +5103,14 @@ function openFleet(undo,showHid){
       ${tl.length?`<div class="tails">${tl.slice(0,12).map(([r,sn])=>`<span class="tc"><button data-i="${i}" data-reg="${esc(r)}" data-sn="${esc(sn)}">${esc(r)}</button><button class="rm" data-i="${i}" data-rm="${esc(r)}" title="Remove ${esc(r)} from this list" aria-label="Remove ${esc(r)} from this list"><span class="ms">close</span></button></span>`).join('')}</div>`:''}`}).join('');
   const hidE=E.map((e,i)=>[e,i]).filter(([e])=>isHid(e));
   const hidRows=hidE.map(([e,i])=>`<div class="row" data-show="${i}"><span class="ico"><span class="ms">flight</span></span><div><div class="t">${esc(e.t.name||e.t.id||'Aircraft')}</div><div class="s">${esc(e.t.full||'')} · hidden</div></div><button class="btn2 small acadd" data-show="${i}">Show</button></div>`).join('');
+  // an Administrator: every other operator, with its aircraft models; picking one works for that operator
+  const S=BRK.s,OPS=S&&S.session&&S.admin&&Array.isArray(S.ops)?S.ops:[],curOp=(S&&S.op&&S.op.id)||'',others=OPS.filter(o=>o.id!==curOp);
+  const opHtml=others.length?`<div class="kv" style="margin-top:14px">Working for <b>${esc((S.op&&S.op.name)||curOp)}</b>${S.cur?` as Administrator (your own operator: ${esc((OPS.find(o=>o.id===S.home)||{}).name||S.home||'')})`:''}: cases you save go to it. <b>Other operators</b>: pick an aircraft to work for that operator instead. Its manuals, cases and forms open, and each operator's cases stay apart on this device.</div><div class="fleetlist oplist">${others.map(o=>`<div class="row" data-op="${esc(o.id)}" data-opname="${esc(o.name)}"><span class="ico"><span class="ms">domain</span></span><div><div class="t">${esc(o.name)}${o.id===S.home?' · your operator':''}</div>${(o.models||[]).length?`<div class="tails">${o.models.map(m=>`<span class="tc"><button data-op="${esc(o.id)}" data-opname="${esc(o.name)}" data-type="${esc(m)}">${esc(m)}</button></span>`).join('')}</div>`:'<div class="s">Tap to open its aircraft</div>'}</div></div>`).join('')}</div>`:'';
   const undoBar=undo?(undo.drop?`<div class="fleetundo"><span>Connection ${esc(srcLabel(undo.drop))} removed.</span><button class="btn2 small" id="fleetUndo">Undo</button></div>`:undo.type?`<div class="fleetundo"><span>${esc(undo.e.t.name||'Aircraft')} hidden from this list. Its cases and data are kept.</span><button class="btn2 small" id="fleetUndo">Undo</button></div>`:`<div class="fleetundo"><span>${esc(undo.reg)} removed from the ${esc(undo.e.t.name||'aircraft')} list.</span><button class="btn2 small" id="fleetUndo">Undo</button></div>`):'';
-  showModal('Aircraft',`<div class="kv">Pick the aircraft, or tap a tail number to open it with that registration filled in. Tap × on a tail to remove it from this list, or × on an aircraft type to hide it. Nothing is deleted: saved cases, settings and data stay, and a hidden type can be shown again below.</div><div class="fleetlist">${rows}</div>${undoBar}${hidE.length?(showHid?`<div class="kv" style="margin-top:12px">Hidden aircraft</div><div class="fleetlist hid">${hidRows}</div>`:`<button class="fleetshow" id="fleetShowHid">Show hidden aircraft (${hidE.length})</button>`):''}<button class="btn2 small" id="flManage" style="margin-top:10px">＋ Add or Manage Data Connections</button>`);
+  showModal('Aircraft',`<div class="kv">Pick the aircraft, or tap a tail number to open it with that registration filled in. Tap × on a tail to remove it from this list, or × on an aircraft type to hide it. Nothing is deleted: saved cases, settings and data stay, and a hidden type can be shown again below.</div><div class="fleetlist">${rows}</div>${undoBar}${opHtml}${hidE.length?(showHid?`<div class="kv" style="margin-top:12px">Hidden aircraft</div><div class="fleetlist hid">${hidRows}</div>`:`<button class="fleetshow" id="fleetShowHid">Show hidden aircraft (${hidE.length})</button>`):''}<button class="btn2 small" id="flManage" style="margin-top:10px">＋ Add or Manage Data Connections</button>`);
   const ub=$('#fleetUndo');if(ub)ub.onclick=()=>{if(undo.drop){if(!cfg.sources.some(x=>x.id===undo.drop.id)){cfg.sources.splice(Math.min(undo.at,cfg.sources.length),0,undo.drop);const fc=store.get('avio_fleetcache',{});fc[undo.drop.id]=undo.cache;store.set('avio_fleetcache',fc);saveCfg()}openFleet(null,showHid);return}if(undo.type)setHid(undo.e,false);else undoRemove(undo.e,undo.reg);openFleet(null,showHid)};
   const sh=$('#fleetShowHid');if(sh)sh.onclick=()=>openFleet(null,true);
+  $$('.oplist [data-op]').forEach(el=>el.onclick=ev=>{ev.stopPropagation();opSwitch(el.dataset.op,{type:el.dataset.type||'',name:el.dataset.opname})});
   $$('.fleetlist .acrm[data-drop]').forEach(btn=>btn.onclick=ev=>{ev.stopPropagation();const x=E[+btn.dataset.drop].src,at=cfg.sources.indexOf(x),fc=store.get('avio_fleetcache',{}),cache=fc[x.id];
     cfg.sources=cfg.sources.filter(y=>y.id!==x.id);delete fc[x.id];store.set('avio_fleetcache',fc);
     if(cfg.active===x.id){cfg.active=(cfg.sources[0]||{}).id||'';applySource();saveCfg();location.reload();return}
@@ -5164,7 +5215,7 @@ function openSetup(S){
     if(picks.length&&!activeSrc())cfg.active=cfg.sources.find(x=>srcSame(x,picks[0].x)).id;
     {const k=$('#suKey');if(k&&k.value.trim())cfg.anthropicKey=k.value.trim()}
     applySource();saveCfg();
-    if(syOnNew){const c=syCfg();Object.assign(c,{on:true,repo:S.sync.repo,token:syTokV,tech:($('#suTech').value||'').trim()||c.tech});sySave(c)}
+    if(syOnNew){const c=syCfg();Object.assign(c,{on:true,repo:S.sync.repo,token:syTokV,tech:($('#suTech').value||'').trim()||c.tech,opTag:''});sySave(c)}
     out.innerHTML=`<span style="color:var(--green)">✔ Added ${picks.length} connection${picks.length===1?'':'s'}${syOnNew?' and turned on case sync':''}. Opening…</span>`;
     setTimeout(()=>{store.del('avio_ac');location.reload()},700)};
 }
@@ -5190,7 +5241,7 @@ function openShareSetup(){const u=setupLinkFor();
     for(const e of fleetEntries()){if(isCur(e)||e.t.pending||e.t.gone)continue;const t=tailsOf(e);if(!t.has(v))continue;
       const nm=e.t.name||e.t.id||'that aircraft';bar=document.createElement('div');bar.className='fleetbar';
       bar.innerHTML=`<span class="ms">flight</span><span>${esc(v)} is a ${esc(nm)}.</span><button class="btn small" type="button">Switch to ${esc(nm)}</button>`;
-      bar.querySelector('button').onclick=()=>{try{cfg.active=e.src.id;applySource();saveCfg();localStorage.setItem('avio_ac',JSON.stringify({src:e.src.id,type:e.t.id}));localStorage.setItem(pfxFor(e.src.id,e.t.id)+'_pendingtail',JSON.stringify({reg:v,sn:t.get(v)||''}))}catch(err){}location.reload()};
+      bar.querySelector('button').onclick=()=>{try{cfg.active=e.src.id;applySource();saveCfg();localStorage.setItem('avio_ac',JSON.stringify(acFor(e.src.id,e.t.id)));localStorage.setItem(pfxFor(e.src.id,e.t.id)+'_pendingtail',JSON.stringify({reg:v,sn:t.get(v)||''}))}catch(err){}location.reload()};
       (reg.closest('.card')||reg.parentElement).appendChild(bar);break}});
 })();
 
@@ -5295,7 +5346,7 @@ async function openInbox(focus){
 async function ibImportTo(it,pfx,caseId){
   if(pfx!==PFX){const e=pfxEntry(pfx);if(!e)throw new Error('That aircraft is not connected on this device.');
     store.set(IB_PEND,{id:it.id,pfx,caseId});try{localStorage.setItem(pfx+'_current',JSON.stringify(caseId))}catch(x){}
-    cfg.active=e.src.id;applySource();saveCfg();localStorage.setItem('avio_ac',JSON.stringify({src:e.src.id,type:e.t.id}));location.reload();return}
+    cfg.active=e.src.id;applySource();saveCfg();localStorage.setItem('avio_ac',JSON.stringify(acFor(e.src.id,e.t.id)));location.reload();return}
   const c=loadCases().find(x=>x.id===caseId);if(!c)throw new Error('That case is not on this device.');
   hideModal();await switchCase(c);try{localStorage.setItem(PFX+'_current',JSON.stringify(c.id))}catch(e){}showChat();renderCase();
   await ibImport(it)}
