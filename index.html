@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-<meta name="avio-build" content="1be97db 2026-12-16">
+<meta name="avio-build" content="bbf6a0e 2026-12-19">
 <meta charset="UTF-8">
 <!-- Page security policy: only the app's own scripts, fonts and styles run here (nothing loaded from other sites, no plugins,
      no <base> or form hijack). Connections stay open to any https address: each operator's data source and mail watcher
@@ -648,6 +648,8 @@ body.melonly .tab[data-tab=describe],body.melonly .tab[data-tab=search],body.mel
 .phwrap img,.msg.user img.ph{width:76px;height:76px;object-fit:cover;border-radius:10px;border:1px solid var(--border);display:block;background:var(--panel);cursor:pointer}
 .msg.user img.ph{width:110px;height:110px}
 .phwrap button{position:absolute;top:-7px;right:-7px;width:24px;height:24px;border-radius:50%;border:none;background:var(--text);color:var(--bg);font-size:13px;line-height:24px;padding:0;cursor:pointer}
+.phwrap .phcap{position:absolute;left:3px;bottom:3px;display:flex;align-items:center;gap:2px;padding:1px 5px 1px 3px;border-radius:8px;background:rgba(0,0,0,.62);color:#fff;font-size:10px;line-height:16px;pointer-events:none}
+.phwrap .phcap .ms{font-size:13px}
 .phmiss{width:110px;height:110px;border-radius:10px;border:1px dashed var(--border2);display:flex;align-items:center;justify-content:center;text-align:center;font-size:11px;color:var(--text-dim);padding:6px}
 .phbtn{display:inline-flex;align-items:center;gap:6px;margin-top:10px;cursor:pointer}
 .phbtn .ms{font-size:20px}
@@ -789,7 +791,7 @@ try{if(sessionStorage.getItem('avio_splash'))document.getElementById('splash').r
         <div class="card" id="describeCard">
           <h3>What's happening?</h3>
           <textarea id="descText" rows="5" placeholder="Describe the squawk in your own words: what the crew saw, when it happened, what it did, what changed. E.g. 'Cabin altitude crept up to 9,200 ft in cruise at FL410, a pressurization caution posted briefly then cleared. Outflow valve looked full closed on the synoptic.'"></textarea>
-          <div class="dictrow"><button type="button" class="btn2 small" id="dictBtn" aria-pressed="false"><span class="ms">mic</span><span class="dl">PTT</span></button><span class="hint" id="dictHint"></span><label class="btn2 small phbtn"><span class="ms">add_a_photo</span>Add Photo<input type="file" id="descPhotoIn" accept="image/*" multiple style="display:none"></label></div>
+          <div class="dictrow"><button type="button" class="btn2 small" id="dictBtn" aria-pressed="false"><span class="ms">mic</span><span class="dl">PTT</span></button><span class="hint" id="dictHint"></span><label class="btn2 small phbtn"><span class="ms">add_a_photo</span>Photo / Video<input type="file" id="descPhotoIn" accept="image/*,video/*" multiple style="display:none"></label></div>
           <div class="phrow" id="descPhotos"></div>
         </div>
 
@@ -925,7 +927,7 @@ try{if(sessionStorage.getItem('avio_splash'))document.getElementById('splash').r
         <div class="phrow" id="chatPhotos"></div>
         <div class="hint hidden" id="chatDictHint" style="margin:0 4px 6px"></div>
         <div class="crow">
-          <label class="camb" title="Add a photo"><span class="ms">add_a_photo</span><input type="file" id="chatPhotoIn" accept="image/*" multiple style="display:none"></label>
+          <label class="camb" title="Add a photo or video"><span class="ms">add_a_photo</span><input type="file" id="chatPhotoIn" accept="image/*,video/*" multiple style="display:none"></label>
           <textarea id="chatInput" rows="1" placeholder="Report or ask a follow-up"></textarea>
           <button class="iconbtn chatmic" id="chatMic" type="button" title="Dictate" aria-label="Dictate" aria-pressed="false"><span class="ms">mic</span></button>
           <button class="send" id="btnSend"><span class="ms">arrow_upward</span></button>
@@ -2081,6 +2083,40 @@ async function phFromFile(file){
   const id='ph_'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
   await phPut({id,blob,w,h,t:Date.now()});return id;
 }
+// A video becomes still frames: the AI reads pictures, not video. Up to VID_N frames spread over the clip (about one every
+// 2 s), each stored like a photo and sent with a line saying which video and what time it shows. The sound is not sent.
+const VID_N=8,VID_MAX=1280,PH_CAP=new Map();   // PH_CAP: photo id → {cap (told to the AI), t (shown on the thumbnail)}
+const isVideo=f=>/^video\//.test(f.type||'')||/\.(mov|mp4|m4v|webm|3gp)$/i.test(f.name||'');
+const mmss=s=>{s=Math.max(0,Math.round(s));return Math.floor(s/60)+':'+String(s%60).padStart(2,'0')};
+async function vidFrames(file,onEach){
+  const url=URL.createObjectURL(file),v=document.createElement('video');
+  v.muted=true;v.playsInline=true;v.setAttribute('playsinline','');v.preload='auto';v.src=url;
+  const wait=(ev,ms)=>new Promise((ok,no)=>{const t=setTimeout(()=>{cl();no(new Error('timeout'))},ms);
+    const on=()=>{cl();ok()},er=()=>{cl();no(new Error('decode'))},cl=()=>{clearTimeout(t);v.removeEventListener(ev,on);v.removeEventListener('error',er)};
+    v.addEventListener(ev,on);v.addEventListener('error',er)});
+  try{
+    try{await wait('loadeddata',15000)}catch(e){throw new Error('This video could not be read on this device. Try a photo, or record the video with the phone camera (MOV/MP4).')}
+    let dur=v.duration;
+    if(!isFinite(dur)){v.currentTime=1e7;await wait('seeked',8000).catch(()=>{});dur=isFinite(v.duration)?v.duration:v.currentTime}
+    dur=dur>0?dur:0;
+    const n=Math.max(1,Math.min(VID_N,Math.round(dur/2)||1)),times=[...Array(n)].map((_,i)=>dur?Math.min(dur-.05,(i+.5)*dur/n):0);
+    const w0=v.videoWidth,h0=v.videoHeight;if(!w0||!h0)throw new Error('This video has no picture this device can read.');
+    const k=Math.min(1,VID_MAX/Math.max(w0,h0)),w=Math.round(w0*k),h=Math.round(h0*k);
+    const c=document.createElement('canvas');c.width=w;c.height=h;const g=c.getContext('2d');
+    const name=(file.name||'video').replace(/\.[^.]+$/,''),ids=[];
+    for(let i=0;i<n;i++){
+      if(Math.abs(v.currentTime-times[i])>.01){v.currentTime=times[i];await wait('seeked',8000).catch(()=>{})}
+      g.drawImage(v,0,0,w,h);
+      const blob=await new Promise(ok=>c.toBlob(ok,'image/jpeg',.82));if(!blob)continue;
+      const id='ph_'+Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+      await phPut({id,blob,w,h,t:Date.now()});
+      PH_CAP.set(id,{t:mmss(times[i]),cap:`[Video "${name}", ${mmss(dur)} long (sound not included): frame ${i+1} of ${n}, at ${mmss(times[i])}]`});
+      ids.push(id);onEach&&onEach(id);
+    }
+    if(!ids.length)throw new Error('No frames could be taken from this video.');
+    return ids;
+  }finally{v.removeAttribute('src');try{v.load()}catch(e){}URL.revokeObjectURL(url)}
+}
 // A case synced from the companion app on this site labels its photos {type:'image', photo:id} (store 'mxm_photos': id → {data, mt},
 // copies in the cases repo under cases/<TYPE>/photos/<id>.jpg). Both labels are read; a photo found nowhere becomes a note.
 const phIdOf=b=>(b&&(b.avio_photo||(b.type==='image'&&!b.source&&b.photo)))||null;
@@ -2096,15 +2132,18 @@ async function expandPhotos(msgs){
   for(const m of msgs){if(m.role!=='user'||!m.content.some(phIdOf)){out.push(m);continue}
     const c=[];for(const b of m.content){if(!phIdOf(b)){c.push(b);continue}
       const u=await phData(phIdOf(b));
+      if(u&&b.avio_cap)c.push({type:'text',text:String(b.avio_cap)});
       c.push(u?{type:'image',source:{type:'base64',media_type:'image/jpeg',data:u.slice(u.indexOf(',')+1)}}:{type:'text',text:'[A photo was attached on another device and is not available here.]'})}
     out.push({...m,content:c})}
   return out;
 }
-const photoIds=m=>(m.content||[]).filter(phIdOf).map(phIdOf);
+const photoIds=m=>(m.content||[]).filter(phIdOf).map(b=>{const id=phIdOf(b);   // a video frame keeps its label after a reload
+  if(b.avio_cap&&!PH_CAP.has(id)){const t=/at (\d+:\d\d)\]$/.exec(b.avio_cap);PH_CAP.set(id,{cap:b.avio_cap,t:t?t[1]:'video'})}return id});
 function phEls(ids,{remove}={}){ // thumbnails; tap to view
   const frag=document.createDocumentFragment();
   for(const id of ids){const w=document.createElement('div');w.className='phwrap';
     const im=document.createElement('img');im.className='ph';im.alt='Photo';w.appendChild(im);
+    const vc=PH_CAP.get(id);if(vc){const t=document.createElement('span');t.className='phcap';t.innerHTML=`<span class="ms">videocam</span>${esc(vc.t)}`;w.appendChild(t);im.alt='Video frame at '+vc.t}
     phData(id).then(u=>{if(u)im.src=u;else w.innerHTML='<div class="phmiss">Photo saved on another device</div>'});
     im.onclick=()=>phData(id).then(u=>u&&showModal('PHOTO',`<img class="phview" src="${u}" alt="Photo">`));
     if(remove){const x=document.createElement('button');x.type='button';x.textContent='✕';x.title='Remove';x.onclick=()=>remove(id);w.appendChild(x)}
@@ -2117,8 +2156,11 @@ function renderPending(){
   const b=$('#chatPhotos');if(b){b.innerHTML='';b.appendChild(phEls(PH_CHAT,{remove:id=>{PH_CHAT=PH_CHAT.filter(x=>x!==id);phDel(id);renderPending()}}))}
 }
 async function addPhotos(files,list){
-  for(const f of files){try{list.push(await phFromFile(f));renderPending()}catch(e){showModal('PHOTO',`<div class="errbox">${esc(e.message||e)}</div>`)}}
+  for(const f of files){try{
+    if(isVideo(f))await vidFrames(f,id=>{list.push(id);renderPending()});else{list.push(await phFromFile(f));renderPending()}
+  }catch(e){showModal(isVideo(f)?'VIDEO':'PHOTO',`<div class="errbox">${esc(e.message||e)}</div>`)}}
 }
+const phBlock=id=>{const vc=PH_CAP.get(id);return vc?{type:'image',avio_photo:id,avio_cap:vc.cap}:{type:'image',avio_photo:id}};
 /* ═════════════════ CASE BRIEF ═════════════════ */
 // A short, structured summary of the case for tech ops, field service reps, crew and the next technician. Written by the AI
 // from the case record after every AI reply while the case is open; frozen when the case is closed. Synced with the case.
@@ -3370,7 +3412,7 @@ $('#btnStart').onclick=async()=>{
   if(!DATA.ready){openSettings('Connect your data first.',!dataConnected());return}
   if(!cfg.anthropicKey){openSettings('Add your Anthropic API key to start troubleshooting.');return}
   const text=caseText(f)+(PH_INTAKE.length?`\nPhotos attached: ${PH_INTAKE.length}`:'');
-  const photos=PH_INTAKE.map(id=>({type:'image',avio_photo:id}));PH_INTAKE=[];renderPending();
+  const photos=PH_INTAKE.map(phBlock);PH_INTAKE=[];renderPending();
   f.faults.forEach(x=>{if(x.cite&&x.doc!=null)registerSource({cite:x.cite,doc_id:x.doc,pdf_page:x.page})});
   f.cmc.forEach(x=>(x.refs||[]).forEach(r=>registerSource({cite:r[2],doc_id:r[0],pdf_page:r[1]})));
   const title=shortTitle(f);
@@ -3397,7 +3439,7 @@ function sendChat(){
   $('#chatInput').value='';autoGrow();
   const ids=PH_CHAT;PH_CHAT=[];renderPending();
   const sentAt=Date.now();
-  const blocks=[...ids.map(id=>({type:'image',avio_photo:id})),{type:'text',text:t||(ids.length>1?'Photos attached.':'Photo attached.'),avio_at:sentAt}];
+  const blocks=[...ids.map(phBlock),{type:'text',text:t||(ids.length>1?'Photos attached.':'Photo attached.'),avio_at:sentAt}];
   const last=CASE.msgs[CASE.msgs.length-1];
   if(last&&last.role==='user'){last.content.push(...blocks)}else CASE.msgs.push({role:'user',content:blocks});
   const d=document.createElement('div');d.className='msg user';d.textContent=t;if(ids.length){const r=document.createElement('div');r.className='phrow';r.appendChild(phEls(ids));d.appendChild(r)}
